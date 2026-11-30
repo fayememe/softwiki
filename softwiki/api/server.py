@@ -1857,7 +1857,6 @@ def ask_question(req: AskRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        BUILDING.pop(kb_name, None)
         db.close()
         restore_kb(previous_kb)
 
