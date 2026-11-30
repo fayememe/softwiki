@@ -23,6 +23,7 @@ graph TD
 > 给「下一个 session」看的快照。保持更新。
 
 - **当前阶段**：试用就绪（Trial Readiness）—— 单校、单实例、自部署、试用评估。
+- **trial 单栈双库（2026-11-29）**：[`03-operations/deployment-trial.md`](./03-operations/deployment-trial.md)——`ai-history` 并入 coffee 栈，Web `6108` / MCP `6100` / API `6200` / 助手 `6111` 服务两个库；旧 `softwiki-ai` 栈（6109/6102/6202/6112）已退役。同时修了 `/api/ask` 500、wiki 门户单库挂载、`swagent` 工作目录三个线上问题。
 - **新库操作流程（2026-11-26）**：[`04-guides/new-kb-workflow.md`](./04-guides/new-kb-workflow.md)——建库（自动建数据库）→ 切换 → 批量拖 PDF → 等抽取 → **手动重建索引**（当前是全量）→ 生成 Wiki 页面 → 脚本生成静态门户。
 - **界面重整（2026-11-26）**：[`02-design/ui-information-architecture.md`](./02-design/ui-information-architecture.md)——侧栏改为「总览 / 知识库 / 管理 / 会话」，手动折叠；图谱内嵌 Graph Studio；Wiki 门户内嵌并带助手栏；对话默认只走 agent（Quick 降为次级入口）；首页改为跨库总览。
 - **技术选择总表（2026-11-25）**：[`01-architecture/technical-choices.md`](./01-architecture/technical-choices.md)——各层选了什么 / 为什么 / 没选什么 / 已知欠账。

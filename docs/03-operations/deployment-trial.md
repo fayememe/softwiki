@@ -2,13 +2,15 @@
 
 > 2026-11-01
 > 目标：只部署 SoftWiki；**不部署 `kb-alpha`**。新知识库后续单独建。
+> **2026-11-29**：两个 KB 合并到同一个 `softwiki` 栈（单 PostgreSQL、单 MCP、单 Web、单助手）。
+> 旧的 `softwiki-ai` 栈、6109/6102/6202/6112 与 `.env.ai` 已退役。
 
-## 两个知识库
+## 两个知识库（同一栈）
 
-| KB | Web | MCP | API | database |
-|---|---|---|---|---|
-| `coffee-kb` | 6108 | 6100 | 127.0.0.1:6200 | `softwiki_coffee` |
-| `ai-history-kb` | 6109 | 6102 | 127.0.0.1:6202 | `softwiki_ai_history` |
+| KB | Web | MCP | API | database | workspace |
+|---|---|---|---|---|---|
+| `coffee` | 6108 | 6100 | 127.0.0.1:6200 | `softwiki_coffee` | `workspace/stacks/coffee/coffee` |
+| `ai-history` | 6108 | 6100 | 127.0.0.1:6200 | `softwiki_ai_history`（同一 PG） | `workspace/stacks/coffee/ai-history` |
 
 `team` 已删除；`kb-alpha` 未部署。
 
@@ -17,14 +19,10 @@
 ## 入口
 
 ```text
-Coffee Web:      http://trial.example.internal:6108
-AI History Web:  http://trial.example.internal:6109
-Coffee MCP:      http://trial.example.internal:6100/mcp
-AI History MCP:  http://trial.example.internal:6102/mcp
-Coffee SWA:      http://trial.example.internal:6111
-AI History SWA:  http://trial.example.internal:6112
-Coffee API:      http://127.0.0.1:6200
-AI History API:  http://127.0.0.1:6202
+Web（两个库，可原地切库）：http://trial.example.internal:6108
+MCP（两个库，ask/search 带 kb）：http://trial.example.internal:6100/mcp
+SWAgent（一个助手，能看到两个库）：http://trial.example.internal:6111
+API：http://127.0.0.1:6200
 ```
 
 API 已绑定 `127.0.0.1:6200`，不公网暴露。
@@ -34,8 +32,10 @@ API 已绑定 `127.0.0.1:6200`，不公网暴露。
 ```text
 用户：operator
 代码：/opt/aitools/apps/softwiki
-workspace：/opt/aitools/apps/softwiki/workspace/{coffee,ai-history}
-数据库：softwiki_coffee / softwiki_ai_history
+stack root：/opt/aitools/apps/softwiki/workspace/stacks/coffee
+  ├── coffee/        （KB + raw + exports/wikiweb）
+  └── ai-history/    （2026-11-29 从 stacks/ai/ 迁入）
+数据库：softwiki_coffee / softwiki_ai_history（同一 softwiki-postgres-1）
 Docker：28.5.2
 Compose：/usr/local/bin/docker-compose v5.6.1
 ```
@@ -63,16 +63,17 @@ cat /tmp/deploy-src.tgz | ssh faye@118.193.105.3 \
 cd /opt/aitools/apps/softwiki
 sudo /usr/local/bin/docker-compose -f docker-compose.yml build api web
 sudo /usr/local/bin/docker-compose -f docker-compose.yml -p softwiki up -d --no-build --remove-orphans
-sudo /usr/local/bin/docker-compose --env-file .env.ai -f docker-compose.yml -p softwiki-ai up -d --no-build --remove-orphans
-sudo systemctl restart swagent-coffee swagent-ai   # swagent 用 softwiki-api:latest，必须重启换镜像
+sudo systemctl restart swagent-coffee   # swagent 用 softwiki-api:latest，必须重启换镜像
 ```
+
+（2026-11-29 起不再有 `softwiki-ai` 项目与 `swagent-ai`；`.env.ai` 已改名为
+`.env.ai.retired-20261129`，不要再用 `--env-file .env.ai`。）
 
 验证：
 
 ```bash
-curl -s http://127.0.0.1:6200/api/agent/status; curl -s http://127.0.0.1:6202/api/agent/status
+curl -s http://127.0.0.1:6200/api/agent/status
 timeout 12 curl -s -N 'http://127.0.0.1:6108/api/agent/events?session_id=probe' | grep -m1 '^data:'
-timeout 12 curl -s -N 'http://127.0.0.1:6109/api/agent/events?session_id=probe' | grep -m1 '^data:'
 ```
 
 - 回滚：`backup-images-<ts>.txt` 里有旧 image id，`docker tag <id> softwiki-api:latest` 后重新 `up -d`；源码在 `backup-src-<ts>.tgz`。
@@ -100,32 +101,99 @@ timeout 12 curl -s -N 'http://127.0.0.1:6109/api/agent/events?session_id=probe' 
 - **回滚**：`sudo docker tag softwiki-api:pre-cgw-20261124 softwiki-api:latest`，然后两栈 `up -d --no-build`，
   并重启 swagent；源码回滚用 `softwiki.bak-20261124-181942`。
 
-## 当前状态
+## 2026-11-29 合并：ai-history 并入 coffee 栈（单栈双库）
+
+**目标**：一个 Web / MCP / API / 助手服务两个库，减少一套容器与一份运维。
+
+**前置事实（实测）**
+
+- 两库 DB 名不冲突：`softwiki_coffee` 103MB / `softwiki_ai_history` 150MB；
+- 两个 PG 都是 `pgvector/pgvector:pg16`，DB 模板相同（`softwiki_{workspace}`）；
+- `ai-history` 目录 105MB（raw 9.6M / exports 13M）；共享 `workspace/config` 只有
+  superuser（`kb_scope: '*'`），无用户迁移；
+- 两库均无进行中的抽取 / wiki 任务（160 docs 全 completed，166 wiki 任务全 done）。
+
+**步骤（实际执行）**
+
+1. 停写入方：`swagent-ai`、`softwiki-ai-api-1`、`softwiki-ai-mcp-1`；
+2. 备份到 `backup-20261129-merge/`：`ai_history.dump`（44MB）、
+   `ai-history-workspace.tgz`（43MB）、`.env.ai`、`docker-compose.yml`、`images.txt`；
+3. `CREATE DATABASE softwiki_ai_history` in `softwiki-postgres-1` +
+   `pg_restore --no-owner --no-privileges`（计数与源库完全一致：160/5,497/10,055/10,033/12,238/12,145/3,137/5,497）；
+4. `mv workspace/stacks/ai/ai-history workspace/stacks/coffee/ai-history`；
+5. `config/meta.yaml` 的 `web_url` 6109 → 6108；
+6. `docker-compose -p softwiki up -d --no-build --force-recreate api mcp web`；
+7. 退役：`docker-compose -p softwiki-ai --env-file .env.ai down`（卷保留）、
+   `docker update --restart=no swagent-ai` + `systemctl disable --now swagent-ai.service`、
+   `.env.ai` → `.env.ai.retired-20261129`；6109/6202/6102/6112 已关闭；
+8. Hermes `config.yaml` 删除 `softwiki_ai` 条目（备份 `backup-20261129-config.yaml`），重启 hermes。
+
+**同时修的两个线上问题**
+
+1. **`/api/ask` 500（真 bug）**：`ask_question` 的 `finally` 引用了未定义的
+   `BUILDING` / `kb_name`（复制自 index 端点），任何提问都 500。
+   已从 `softwiki/api/server.py` 删除该行，并用 `FROM softwiki-api:latest + COPY server.py`
+   打补丁镜像（旧镜像保留 `softwiki-api:pre-merge-20261129`）。
+2. **wiki 门户只挂一个库**：trial 的 compose 还是旧写法
+   `WIKIWEB_DIR:/app/public/wikiweb`，`/wikiweb/ai-history/...` 404。
+   改成新写法 `SOFTWIKI_STACK_ROOT:/data/workspaces:ro` + `WORKSPACES_ROOT=/data/workspaces`，
+   镜像里的 per-kb 路由即可服务全部库。
+
+**验收**
 
 ```text
-coffee-kb:      documents 185 / chunks 3,489 / claims 6,691 / relationships 8,179 / events 2,297
-ai-history-kb:  documents 160 / chunks 5,497 / claims 9,526 / relationships 12,067 / events 3,279
+GET /api/kb?verify=true   -> coffee + ai-history，均 available
+GET /api/kb/stats         -> 345 docs / 8,986 chunks / 17,199 claims
+POST /api/ask kb=ai-history -> 200 / 2,995 字 / 20 sources
+POST /api/ask kb=coffee     -> 200 / 3,699 字 / 17 sources
+MCP 6100 tools/call kb_list -> 两个库
+/wikiweb/ai-history/index.html、/wikiweb/coffee/index.html -> 200
+6109/6202/6102/6112 -> closed
+```
+
+**回滚**
+
+- 数据：`backup-20261129-merge/ai_history.dump` + `ai-history-workspace.tgz`；
+- 服务：`.env.ai.retired-20261129` 改回 `.env.ai`，`systemctl enable --now swagent-ai`，
+  目录移回 `workspace/stacks/ai/`，`docker-compose -p softwiki-ai up -d`；
+- 镜像：`docker tag softwiki-api:pre-merge-20261129 softwiki-api:latest`。
+
+**注意**
+
+- 合并后失去两栈的物理隔离：6108 上能看到两个库，off 模式下任何人都能切库；
+  将来若给不同受众，要开 auth（`kb_scope`）或加 CIDR。
+- `swagent-ai` 原来的 `WORKSPACE_DIR=/data/workspace/ai-history` 指向空的旧目录，是错的；
+  合并后该实例退役，坑随之消失。
+- 助手会话历史（`.softwiki_runtime/ai/.../opencode.db`）不迁，仅留档。
+
+## 当前状态（2026-11-29 合并后）
+
+```text
+coffee:      documents 185 / chunks 3,489 / claims 7,144 / entities 8,508 / relationships 8,496 / events 2,179
+ai-history:  documents 160 / chunks 5,497 / claims 10,055 / entities 12,238 / relationships 12,145 / events 3,137
+合计：        documents 345 / chunks 8,986 / claims 17,199
 ```
 
 - `team` 已删除
 - `kb-alpha` 未部署
-- 每个 KB 独立 topics / permissions / model_profiles / scope
+- 每个 KB 仍有独立 topics / permissions / model_profiles / scope（目录内 `config/`），只是同一实例服务
 
 ## SWAgent
 
-两个独立实例，各自绑定一个 KB：
+一个实例，MCP 指向同栈的 6100，因此能看到两个库：
 
-| KB | systemd | 容器 | 端口 | workspace |
-|---|---|---|---|---|
-| coffee | `swagent-coffee.service` | `swagent-coffee` | 6111 | `/data/workspace/coffee` |
-| ai-history | `swagent-ai.service` | `swagent-ai` | 6112 | `/data/workspace/ai-history` |
+| systemd | 容器 | 端口 | workspace |
+|---|---|---|---|
+| `swagent-coffee.service` | `swagent-coffee` | 6111 | `/data/workspace/coffee` |
 
 - engine：`/opt/aitools/apps/softwiki/engine/opencode/1.19.5/opencode`
 - 模型：`deepseek-v4.1-flash`（oneroute）
-- 角色：`wiki-research`（只读）
-- AI 实例的 MCP：`http://127.0.0.1:6102/mcp`
+- 角色：`wiki-research`（只读）；Admin 项目用 `wiki-admin`
+- MCP：`http://127.0.0.1:6100/mcp`
+- `swagent-ai.service` / 6112 已 disable，容器已停（会话历史留在
+  `.softwiki_runtime/ai/`，仅作留档）
 
-WebUI 的 KB selector 现在直接跳转 `6108` / `6109`，不再用旧 workspace 下拉切换。
+WebUI 的 KB selector 在 off 模式下原地切库（`POST /api/kb/switch`），不再跨端口跳转。
 
 ## Hermes Agent + WebUI
 
@@ -146,17 +214,12 @@ Dashboard 使用 basic auth（用户名 `admin`；密码见目标机
 > `model_profiles.yaml` 的 `api_key` 已置空。需要 trial-host 专用 key 后再启用 LLM。
 > SWAgent 已恢复，但拆成 coffee：6111 / ai-history：6112 两个实例。
 
-MCP：
+MCP（2026-11-29 起只留一个入口，`kb` 参数选库；`softwiki_ai` 条目已删除）：
 
 ```yaml
 mcp_servers:
-  softwiki_coffee:
+  softwiki_coffee:          # 名字保留，实际服务 coffee + ai-history
     url: http://host.docker.internal:6100/mcp
-    headers:
-      X-SoftWiki-Role: wiki-work
-    timeout: 600
-  softwiki_ai:
-    url: http://host.docker.internal:6102/mcp
     headers:
       X-SoftWiki-Role: wiki-work
     timeout: 600
@@ -165,11 +228,16 @@ mcp_servers:
 验证：
 
 ```bash
-sudo docker exec -i hermes hermes mcp test softwiki
+sudo docker exec -i hermes hermes mcp test softwiki_coffee
 # Connected, 16 tools
 sudo docker exec -i hermes hermes chat -q "Use SoftWiki to list documents." --oneshot -Q
 # 0
 ```
+
+> **2026-11-29 实测**：hermes 日志里 MCP 连接报
+> `[Errno -2] Name or service not known`（`host.docker.internal` 在容器内解析不了，
+> coffee 与已删除的 ai 条目都报，属既有问题，与本次合并无关）。
+> 需要给 hermes 容器加 `--add-host=host.docker.internal:host-gateway`，或把地址改成 docker 网桥网关 IP。
 
 ## 2026-11-19 部署：身份 / 审计 / 建库向导 / 图谱重写
 

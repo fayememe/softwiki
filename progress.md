@@ -15,7 +15,8 @@
 - **Demo/销售（2026-10-31）**：`docs/04-guides/demo-plan.md`（15/30 分钟脚本、失败预案）；`docs/04-guides/sales-training.md`（话术、异议、边界）。
 - **角色/权限（2026-10-31）**：`docs/02-design/roles-permissions.md`；4 角色 capability mapping；Web role cookie、MCP `X-SoftWiki-Role`、`configs/permissions.yaml` 可改；team trial `wiki-work` 已开放 ingest/index（Hermes）；document delete canonical cleanup；**MCP role header 实测**（study 拒绝 ingest，work 放行）；无效 base64 已拒绝。
 - **远程**：`ssh://git@git.example.internal:2222/operator/softwiki.git`（branch `master`）。
-- **trial-host team trial（2026-11-02）**：`trial.example.internal`，两个独立 KB（目标各 **100–200 篇**，按 150 篇/库推进；pilot 20/库）：`coffee-kb`（Web `6108` / MCP `6100` / API `127.0.0.1:6200` / DB `softwiki_coffee`）和 `ai-history-kb`（Web `6109` / MCP `6102` / API `127.0.0.1:6202` / DB `softwiki_ai_history`）；**`team` 已删除，kb-alpha 未部署**；opencode 1.19.5；oneroute/DeepSeek；BM25 fallback；Hermes WebUI `9119` 已配置两个 MCP（`softwiki_coffee` / `softwiki_ai`），16 tools each；详见 `docs/03-operations/deployment-trial.md`。
+- **trial-host 单栈双库（2026-11-29）**：`ai-history` 已并入 coffee 栈，**一个 `softwiki` 项目服务两个库**：Web `6108` / MCP `6100` / API `127.0.0.1:6200` / 单 PG（`softwiki_coffee` + `softwiki_ai_history`）/ 助手 `6111`；旧 `softwiki-ai` 栈、6109/6102/6202/6112、`.env.ai`、`swagent-ai` 已退役。备份 `backup-20261129-merge/`。验收：`/api/kb` 两库 available、`/api/ask` 两库 200（20/17 sources）、`/wikiweb/{ai-history,coffee}` 200、MCP `kb_list` 两库。
+- **trial-host team trial（2026-11-02）**：`trial.example.internal`，两个 KB（目标各 **100–200 篇**，按 150 篇/库推进；pilot 20/库）：`coffee`（185 篇）与 `ai-history`（160 篇），2026-11-29 起同一栈；**`team` 已删除，kb-alpha 未部署**；opencode 1.19.5；oneroute/DeepSeek；BM25 fallback；Hermes WebUI `9119` 现只保留一个 MCP（`softwiki_coffee` → 6100，服务两库）；详见 `docs/03-operations/deployment-trial.md`「2026-11-29 合并」。
 - **trial-host 语料已达标（2026-11-03）**：`coffee-kb` **185 docs / 3,489 chunks / 6,691 claims / 8,179 rel / 2,297 events**；`ai-history-kb` **160 docs / 5,497 chunks / 9,526 claims / 12,067 rel / 3,279 events**；两库 stale wiki 0，`/api/ask` 引用正常。做法：**开发机抓正文 → markdown + front matter 推送入库**，绕开 trial-host 出口封锁（见 `deployment-trial.md`「出口封锁实测」）。
 - **多 KB v0（2026-11-19）**：`docs/02-design/multi-kb.md`；一个 MCP 端口服务全部知识库。`kb_list` / `kb_describe`（零 DB）+ `ask`/`search` 的 `kb` 参数 + 请求级 workspace（ContextVar，不写 `os.environ`）+ `/api/kb`；描述三级回退 `meta.yaml` → `scope.md` → `topics.yaml`；engine 按 DB URL 缓存并限 32；auth 关闭时 `/api/workspace`、`/wiki/switch` 返回 403。**本机 Docker 已验证**（6300/6301/6308）：交替 4 次 + 并发 6 请求均不串库；MCP 调用后默认库未被污染；`/api/kb` 零 DB。**尚未部署到 trial-host。**
 - **trial-host 已部署本轮功能（2026-11-19 部署 / 2026-11-20 重启复核）**：身份接入 / 审计 / 建库向导 / 图谱重写已上线两栈；12/12 验收项全过；数据未变（coffee 185 篇 / 6,691 claims，ai 160 篇 / 9,526 claims）。卡死容器已清除，ai 栈交还 compose 管理，API 回到 `127.0.0.1:6202`。详见 `docs/03-operations/deployment-trial.md`「2026-11-19 部署」。
@@ -495,6 +496,14 @@
 
 ## Pending issues / Blocker
 
+- [x] **`/api/ask` 500（2026-11-29 修）**：`ask_question` 的 `finally` 引用未定义的 `BUILDING`/`kb_name`，
+  所有提问 500。已删该行；trial 已打补丁镜像，build-host 待 CI 部署本提交。
+- [~] **trial 单栈后的隔离**：两库同 API/PG/Web，6108 上可见两库；off 模式下任何人都能切。
+  要按受众区分时需开 auth（`kb_scope`）或 CIDR。
+- [ ] **Hermes ↔ SoftWiki MCP 不通**：容器内 `host.docker.internal` 解析失败（既有），
+  需要 `--add-host=host.docker.internal:host-gateway` 或改用网桥网关 IP。
+- [ ] **opencode 1.19.5 `glob` 挂死**：对不存在的路径会永久 `running`（实测 50 分钟），
+  UI 无法区分 busy/卡死；助手提示里应显式给容器内路径（host `/opt/.../workspace` = 容器 `/data/workspace`）。
 - [!] **trial-host embedding 上游 504（2026-11-20 发现）**：`oneroute` 的 `/v1/embeddings` 返回 `Error code: 504`，单次耗时 **185s** 才失败；容器日志 `[rag] embedding unavailable, using BM25 only`。因此 `/api/ask` 会先卡 185s 再降级，实测 200s 超时未返回。
   - 影响：新入库无法向量化、ask 极慢；检索退化为 BM25。
   - 不是本次改动引入（stash 对照确认）；chat 通道正常（8.6s 返回）。
@@ -579,6 +588,35 @@
 6. **P2**：近重复文档、NLI 冲突、自动 family/revision。
 
 ## 本 session 状态记录（handoff）
+
+- **2026-11-29 trial 合并为单栈（ai-history 并入 coffee）**：
+  - **做法**：停 ai 栈写入 → `pg_dump -Fc` + workspace tar 备份 → 在 `softwiki-postgres-1`
+    建库并 `pg_restore`（计数与源库一致：160/5,497/10,055/10,033/12,238/12,145/3,137/5,497）→
+    `mv workspace/stacks/ai/ai-history workspace/stacks/coffee/ai-history` → `meta.yaml web_url` 改 6108 →
+    重建 coffee api/mcp/web → 退役 ai 栈与 swagent-ai（`systemctl disable --now`）→ `.env.ai` 改名
+    `.env.ai.retired-20261129` → Hermes 删掉 `softwiki_ai` 条目。
+  - **同时修的线上问题**：
+    ① `/api/ask` 500：`ask_question` 的 finally 引用未定义 `BUILDING`/`kb_name`（复制自 index 端点）——
+       已删该行，trial 用 `FROM softwiki-api:latest + COPY server.py` 打补丁镜像
+       （回滚 tag `softwiki-api:pre-merge-20261129`）；build-host 需靠 CI 部署这次修复。
+    ② wiki 门户只挂一个库：trial compose 旧写法 `WIKIWEB_DIR:/app/public/wikiweb`，
+       `/wikiweb/ai-history` 404；改成 `SOFTWIKI_STACK_ROOT:/data/workspaces:ro` +
+       `WORKSPACES_ROOT=/data/workspaces`（镜像里的 per-kb 路由本来就有）。
+    ③ `swagent-coffee` 的 `WORKSPACE_DIR` 指向空的旧目录 `/data/workspace/coffee`，
+       助手看不到 KB 文件；改成 `/data/workspace/stacks/coffee`，并把旧 runtime 目录
+       复制到新 hash（会话历史保留）。
+  - **验收**：`/api/kb?verify=true` 两库 available；`/api/kb/stats` 345 docs / 8,986 chunks / 17,199 claims；
+    `/api/ask kb=ai-history` 200（2,995 字 / 20 sources）、`kb=coffee` 200（3,699 字 / 17 sources）；
+    MCP 6100 `kb_list` 两库；`/wikiweb/ai-history/index.html` 200；6109/6202/6102/6112 closed。
+  - **回滚**：`backup-20261129-merge/`（dump + tgz + `.env.ai` + compose + images）；
+    恢复目录、`.env.ai`、`systemctl enable --now swagent-ai`、`docker-compose -p softwiki-ai up -d`。
+  - **遗留/坑**：
+    - opencode 1.19.5 的 `glob` 对**不存在的路径**会永久停在 `running`（实测 50 分钟、无子进程、
+      0.5% CPU）；本次那个会话已 abort，但已存的 tool part 仍显示 running，重开新会话即可。
+    - Hermes 容器解析不了 `host.docker.internal`（coffee 条目也报），需 `--add-host=host.docker.internal:host-gateway`。
+    - 合并后失去两栈物理隔离；6108 上可见两库，off 模式下任何人都能切库。
+    - `scripts/deploy-trial.sh` 已改为单栈；`docs/03-operations/deployment-trial.md` 顶部拓扑已更新。
+
 
 - **2026-11-26 界面重整（逐项确认后实施）**：
   - **IA**：侧栏 = 总览 / 知识库（文档、论断、图谱、时间线、Wiki 门户、导入、冲突）/ 管理（知识库管理、用户）/ 会话（常驻）。
