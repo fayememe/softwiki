@@ -496,6 +496,25 @@
 
 ## Pending issues / Blocker
 
+- [x] **死机诱因复核（软件侧，2026-12-04）**：trial-host 反复硬死机的内核证据是**内存/锁路径损坏**
+  （`list_del corruption`、`Bad page state`、非规范地址 GP fault、qspinlock UBSAN），同一时刻多个不相关进程
+  （runc/containerd-shim/node/opencode/python/hermes/kworker/sshd）同时随机踩坏页。应用侧复核：
+  全 journal OOM-kill 0、cgroup oom_kill 0、swap 未用、无 page allocation failure；崩溃窗口无批量 ingest/index/pg_dump、
+  API ~400 次/小时、MCP 最高 66 次/小时；各容器内存峰值 162–699MB。**结论：softwiki / SWAgent 是受害者，不是诱因。**
+  另：journal 里崩溃的 Bun 都是宿主 `opencode 1.18.35`（4096/4097），SWAgent 的 `1.19.5`（6111）无崩溃记录。
+  详见 `docs/03-operations/incident-2026-12-04-crash-app-review.md`。建议走硬件侧（memtest86+、换条/降频、intel-microcode、
+  BIOS、稳定内核对照、开 kdump），应用侧只做可选宽松内存上限。
+- [x] **trial 三个 KB 全部 unavailable（2026-11-29 23:40 发现，重启后已恢复；根因见上条）**：`/api/kb?verify=true` 里 `ai-history` / `coffee` / `idc`
+  全部报 `connection to server at "postgres" (172.19.0.5), port 5432 failed: timeout expired`。起初只有 DB 路径失败
+  （`/api/health`、`/api/kb`、MCP 404、静态门户正常），随后连静态门户读取也超时；`POST /api/kb/create`（dry_run，
+  只追加一条审计）直接挂死并把 API 事件循环冻住（之后 GET 也超时）；6111 助手页无响应；SSH 公钥认证卡死在
+  key offer（密码认证正常）。判断为**宿主机存储/IO 卡死**（写路径先挂、读随后），postgres 是最早暴露的一环，
+  不是 KB 配置问题。需宿主控制台看 `dmesg -T` / `df -h` / D-state 进程，必要时重启；确认后回填本节。
+  **00:10 追加**：SSH 已完全不可用——TCP 握手成功（内核 backlog 收下）但**连 SSH banner 都不再发出**
+  （`Connection timed out during banner exchange`，密码/公钥都一样）；6108 首页仍 200，但 `/api/*`、门户静态、
+  6100、6111 全部超时；6190/6191（Authelia 独立栈，不挂 `/opt`）仍快速回 400。即内核与网络栈活着，
+  凡是要碰磁盘的进程（sshd/API/PG/MCP/助手）全卡住 → **存储层卡死**已从"写"扩散到"读+全新会话"。
+  必须走云控制台/VNC，SSH 这条路当前无效。
 - [x] **`/api/ask` 500（2026-11-29 修）**：`ask_question` 的 `finally` 引用未定义的 `BUILDING`/`kb_name`，
   所有提问 500。已删该行；trial 已打补丁镜像，build-host 待 CI 部署本提交。
 - [~] **trial 单栈后的隔离**：两库同 API/PG/Web，6108 上可见两库；off 模式下任何人都能切。
