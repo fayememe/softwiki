@@ -5,6 +5,7 @@
 
 ## 当前状态（快照）
 
+- **s42 部署（2026-12-11）**：办公室服务器 `philip@10.45.50.150` 单栈双库 `armkb` + `tsmckb`；Web `6108` / MCP `6100` / API `6200` / SWAgent `6111`；镜像 `7410181`，Postgres `pgvector/pgvector:pg16`。数据从 javis `pg_dump` + workspace tar 导入，计数一致（armkb 73 docs / 39,870 chunks / 15,465 claims / 9,491 rel；tsmckb 16 / 1,793 / 5,650 / 267）。tsmckb 静态门户已补生成（79 页）。无 CI、无 TLS；详见 `docs/03-operations/deployment-s42.md`。
 - **项目**：softwiki = 多策略研究智能引擎（RAG / GraphRAG / LLM-Wiki / ClaimDB / Timeline）。
 - **当前阶段**：**试用就绪（Trial Readiness）**，目标 = 单校、单实例、自部署、试用评估。
 - **SWAgent（2026-10-24）**：L1/L2 已上线。WebUI **Quick / SWAgent** 双模式；opencode engine pin **1.19.5**（内置路径 `/opt/aitools/apps/softwiki/engine/opencode/1.19.5/opencode`）宿主 `:6111`；API `:6200/api/agent/*`；systemd `softwiki-agent-web`；模型 `gpt-4.1-mini`；acceptance **11/11**；浏览器 Agent 模式已验证。
